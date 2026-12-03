@@ -2,6 +2,7 @@
 if prompt_default_no "Install base GUI packages?"; then
     PACKAGES=(
         gnome-extensions-app
+        gnome-shell-extension-appindicator
         gnome-tweaks
         numix-gtk-theme
         numix-icon-theme-circle
