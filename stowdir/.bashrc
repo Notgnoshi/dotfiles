@@ -43,13 +43,13 @@ unset -v SOURCE
 # Source each of components in alphabetical order.
 # This is where most of the customizations come from.
 ##################################################################################################
-[ -f ~/.cargo/env ] && source ~/.cargo/env
+if [ -f ~/.cargo/env ]; then source ~/.cargo/env; fi
 for rcfile in "${DOTFILES_DIR}/bashrc.d/"*.sh; do
-    [ -f "$rcfile" ] && source "$rcfile"
+    if [ -f "$rcfile" ]; then source "$rcfile"; fi
 done
 unset -v rcfile
-[ -f ~/.fzf.bash ] && source ~/.fzf.bash
+if [ -f ~/.fzf.bash ]; then source ~/.fzf.bash; fi
 
 export NVM_DIR="$HOME/.nvm"
-[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"                   # This loads nvm
-[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion" # This loads nvm bash_completion
+if [ -s "$NVM_DIR/nvm.sh" ]; then \. "$NVM_DIR/nvm.sh"; fi
+if [ -s "$NVM_DIR/bash_completion" ]; then \. "$NVM_DIR/bash_completion"; fi
