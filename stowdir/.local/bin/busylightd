@@ -211,8 +211,8 @@ class BusylightMonitor:
         elif self.status == "busy":
             # I want in-call or do-not-disturb to *actually* mean don't disturb me. So it's
             # important to color differently from busy
-            logging.info("ORANGE")
-            self.light.on((255, 50, 0))
+            logging.info("YELLOW")
+            self.light.on((255, 200, 0))
         elif self.status in ("away", "be_right_back"):
             logging.info("YELLOW")
             self.light.on((255, 200, 0))
