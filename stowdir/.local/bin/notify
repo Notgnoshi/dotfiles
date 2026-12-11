@@ -1,35 +1,135 @@
 #!/bin/bash
+set -o errexit
+set -o pipefail
+set -o nounset
+set -o noclobber
 
-SECONDS=0
-bash -c "$*"
-EXIT_STATUS=$?
-ELAPSED_HOURS=$((SECONDS / 3600))
-ELAPSED_MINUTES=$(((SECONDS / 60) % 60))
-ELAPSED_SECONDS=$((SECONDS % 60))
+RED="\033[31m"
+RESET="\033[0m"
 
-ELAPSED=""
-if [[ $ELAPSED_HOURS -ne 0 ]]; then
-    ELAPSED="${ELAPSED_HOURS}h"
-fi
-if [[ $ELAPSED_MINUTES -ne 0 ]]; then
-    if [[ -n $ELAPSED ]]; then
-        ELAPSED+=" "
+error() {
+    echo -e "${RED}ERROR:${RESET} $*" >&2
+}
+
+usage() {
+    cat <<'EOF'
+Usage: notify [OPTIONS] COMMAND [ARGS...]
+
+Post a Markdown alert to ntfy.
+
+Commands:
+  send [--title TITLE] [MESSAGE...]
+      Post MESSAGE, or stdin if there is no MESSAGE.
+
+Options:
+  --priority PRIORITY   min, low, default, high, max, or urgent
+  -h, --help            Show this help and exit
+
+send options:
+  --title TITLE         Text shown after the hostname in the title
+EOF
+}
+
+# Print stdin with invalid UTF-8 removed
+valid_utf8() {
+    iconv --from-code UTF-8 --to-code UTF-8 -c || true
+}
+
+# Usage: post TITLE PRIORITY. The body is read from stdin
+post() {
+    local -r url="https://ntfy.agill.net/public-alerts"
+    local title
+    title="$(printf '%s' "$1" | tr '[:cntrl:]' ' ')"
+    local priority="$2"
+    if [[ -z "$priority" ]]; then
+        priority="default"
     fi
-    ELAPSED+="${ELAPSED_MINUTES}m"
-fi
-if [[ $ELAPSED_SECONDS -ne 0 ]]; then
-    if [[ -n $ELAPSED ]]; then
-        ELAPSED+=" "
+
+    # ntfy rejects a body that is over 4096 bytes or is not valid UTF-8
+    tail --bytes 4096 | valid_utf8 |
+        curl --fail --silent --show-error --retry 5 --retry-all-errors \
+            --output /dev/null \
+            --header "Markdown: yes" \
+            --header "Title: $title" \
+            --header "Priority: $priority" \
+            --data-binary @- "$url"
+}
+
+# Usage: send TITLE PRIORITY [MESSAGE...]
+send() {
+    local -r extra_title="$1"
+    local -r priority="$2"
+    shift 2
+
+    local title
+    title="$(hostname)"
+    if [[ -n "$extra_title" ]]; then
+        title="$title: $extra_title"
     fi
-    ELAPSED+="${ELAPSED_SECONDS}s"
-fi
+    local body
+    if [[ $# -gt 0 ]]; then
+        body="$*"
+    else
+        body="$(cat)"
+    fi
+    printf '%s\n' "$body" | post "$title" "$priority"
+}
 
-if [[ "$EXIT_STATUS" -eq 0 ]]; then
-    gsconnect --notification "Success ($ELAPSED)" --notification-body "$*"
-    echo "Command '$*' succeeded after $ELAPSED"
-else
-    gsconnect --notification "Failure [\$?=$EXIT_STATUS] ($ELAPSED)" --notification-body "$*"
-    echo "Command '$*' failed with status $EXIT_STATUS after $ELAPSED"
-fi
+main() {
+    local subcommand=""
+    local title=""
+    local priority=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+        --help | -h)
+            usage
+            exit 0
+            ;;
+        --priority)
+            priority="$2"
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            # The options of a subcommand are only accepted after it.
+            case "$subcommand:$1" in
+            send:--title) title="$2" ;;
+            *)
+                error "Unexpected option: '$1'"
+                exit 1
+                ;;
+            esac
+            shift
+            ;;
+        *)
+            # The first word is the subcommand, and the next one starts the message.
+            if [[ -n "$subcommand" ]]; then
+                break
+            fi
+            subcommand="$1"
+            ;;
+        esac
+        shift
+    done
 
-exit "$EXIT_STATUS"
+    case "$priority" in
+    "" | min | low | default | high | max | urgent | [1-5]) ;;
+    *)
+        error "Unknown priority: '$priority'"
+        exit 1
+        ;;
+    esac
+
+    case "$subcommand" in
+    send) send "$title" "$priority" "$@" ;;
+    *)
+        usage >&2
+        exit 1
+        ;;
+    esac
+}
+
+main "$@"
