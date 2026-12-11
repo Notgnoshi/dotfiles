@@ -5,7 +5,12 @@ set -o nounset
 set -o noclobber
 
 RED="\033[31m"
+GREEN="\033[32m"
 RESET="\033[0m"
+
+info() {
+    echo -e "${GREEN}INFO:${RESET} $*" >&2
+}
 
 error() {
     echo -e "${RED}ERROR:${RESET} $*" >&2
@@ -20,6 +25,8 @@ Post a Markdown alert to ntfy.
 Commands:
   send [--title TITLE] [MESSAGE...]
       Post MESSAGE, or stdin if there is no MESSAGE.
+  watch [--output STREAM] [--lines N] COMMAND [ARGS...]
+      Run COMMAND, then post its exit status, elapsed time, and output tail.
 
 Options:
   --priority PRIORITY   min, low, default, high, max, or urgent
@@ -27,6 +34,10 @@ Options:
 
 send options:
   --title TITLE         Text shown after the hostname in the title
+
+watch options:
+  --output STREAM       stdout, stderr, all, or none (default: stderr)
+  --lines N             Lines of output to send (default: 10)
 EOF
 }
 
@@ -75,10 +86,122 @@ send() {
     printf '%s\n' "$body" | post "$title" "$priority"
 }
 
+# Usage: run_captured OUTPUT DIR COMMAND [ARGS...]
+#
+# Runs COMMAND and copies the output chosen by OUTPUT into DIR/capture. Returns the exit status of
+# COMMAND.
+run_captured() {
+    local -r output="$1"
+    local -r dir="$2"
+    shift 2
+
+    touch "$dir/capture"
+    mkfifo "$dir/stdout" "$dir/stderr"
+    if [[ "$output" == stdout || "$output" == all ]]; then
+        tee --append "$dir/capture" <"$dir/stdout" &
+    fi
+    if [[ "$output" == stderr || "$output" == all ]]; then
+        tee --append "$dir/capture" <"$dir/stderr" >&2 &
+    fi
+
+    local status=0
+    case "$output" in
+    stdout) command "$@" >"$dir/stdout" || status=$? ;;
+    stderr) command "$@" 2>"$dir/stderr" || status=$? ;;
+    all) command "$@" >"$dir/stdout" 2>"$dir/stderr" || status=$? ;;
+    none) command "$@" || status=$? ;;
+    esac
+
+    # Each tee exits when the command closes its end of the pipe.
+    wait
+    return "$status"
+}
+
+# Usage: format_elapsed SECONDS
+format_elapsed() {
+    local -r hours=$(($1 / 3600))
+    local -r minutes=$(($1 / 60 % 60))
+    local -r seconds=$(($1 % 60))
+    if [[ $hours -gt 0 ]]; then
+        echo "${hours}h ${minutes}m ${seconds}s"
+    elif [[ $minutes -gt 0 ]]; then
+        echo "${minutes}m ${seconds}s"
+    else
+        echo "${seconds}s"
+    fi
+}
+
+# Usage: format_verbatim_md LINES CAPTURE COMMAND [ARGS...]
+format_verbatim_md() {
+    local -r lines="$1"
+    local -r capture="$2"
+    shift 2
+
+    echo "\`$*\`"
+    if [[ -s "$capture" ]]; then
+        echo '```'
+        # post keeps only the last 4096 bytes. This cut leaves room for the closing fence.
+        tail --lines "$lines" "$capture" | tail --bytes 3000
+        echo '```'
+    fi
+}
+
+# Usage: alert_title OUTCOME COMMAND [ARGS...]
+alert_title() {
+    local -r outcome="$1"
+    shift
+
+    local short="$*"
+    if [[ ${#short} -gt 30 ]]; then
+        short="${short:0:30}..."
+    fi
+    echo "$(hostname): $outcome: $short"
+}
+
+# Usage: watch PRIORITY OUTPUT LINES COMMAND [ARGS...]
+watch() {
+    local priority="$1"
+    local -r output="$2"
+    local -r lines="$3"
+    shift 3
+
+    local dir
+    dir="$(mktemp -d)"
+    trap 'rm -rf "$dir"' EXIT
+    # An interrupt means that the owner is at the terminal, so no alert is sent.
+    trap 'exit 130' INT
+
+    local status=0
+    local -r start="$SECONDS"
+    run_captured "$output" "$dir" "$@" || status=$?
+    local elapsed
+    elapsed="$(format_elapsed $((SECONDS - start)))"
+
+    local outcome
+    if [[ $status -eq 0 ]]; then
+        outcome="Success ($elapsed)"
+        info "'$*' succeeded after $elapsed"
+    else
+        outcome="Failure [\$?=$status] ($elapsed)"
+        error "'$*' failed with status $status after $elapsed"
+        if [[ -z "$priority" ]]; then
+            priority="high"
+        fi
+    fi
+
+    format_verbatim_md "$lines" "$dir/capture" "$@" |
+        post "$(alert_title "$outcome" "$@")" "$priority" ||
+        error "The alert was not posted"
+
+    exit "$status"
+}
+
 main() {
     local subcommand=""
     local title=""
     local priority=""
+    local output="stderr"
+    local lines="10"
     while [[ $# -gt 0 ]]; do
         case "$1" in
         --help | -h)
@@ -97,6 +220,8 @@ main() {
             # The options of a subcommand are only accepted after it.
             case "$subcommand:$1" in
             send:--title) title="$2" ;;
+            watch:--output) output="$2" ;;
+            watch:--lines) lines="$2" ;;
             *)
                 error "Unexpected option: '$1'"
                 exit 1
@@ -105,7 +230,7 @@ main() {
             shift
             ;;
         *)
-            # The first word is the subcommand, and the next one starts the message.
+            # The first word is the subcommand, and the next one starts the message or command.
             if [[ -n "$subcommand" ]]; then
                 break
             fi
@@ -122,9 +247,27 @@ main() {
         exit 1
         ;;
     esac
+    case "$output" in
+    stdout | stderr | all | none) ;;
+    *)
+        error "Unknown output: '$output'"
+        exit 1
+        ;;
+    esac
+    if [[ ! "$lines" =~ ^[0-9]+$ ]]; then
+        error "--lines needs a number, not '$lines'"
+        exit 1
+    fi
 
     case "$subcommand" in
     send) send "$title" "$priority" "$@" ;;
+    watch)
+        if [[ $# -eq 0 ]]; then
+            error "watch needs a command to run"
+            exit 1
+        fi
+        watch "$priority" "$output" "$lines" "$@"
+        ;;
     *)
         usage >&2
         exit 1
